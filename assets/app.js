@@ -1,0 +1,3 @@
+const t=document.getElementById('themeBtn');const saved=localStorage.getItem('theme');if(saved)document.documentElement.dataset.theme=saved;
+t.onclick=()=>{const n=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=n;localStorage.setItem('theme',n)};
+const q=document.getElementById('search');if(q){q.addEventListener('input',()=>{const v=q.value.toLowerCase();document.querySelectorAll('[data-title]').forEach(c=>{c.style.display=c.dataset.title.toLowerCase().includes(v)?'':'none'})})}
