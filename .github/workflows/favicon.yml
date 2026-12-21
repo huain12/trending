@@ -1,0 +1,109 @@
+name: Add favicon
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/favicon.yml'
+permissions:
+  contents: write
+jobs:
+  favicon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate bold T flame favicon and link it in every page
+        run: |
+          python3 <<'PY'
+          import glob, os, re, struct, zlib
+          S = 1024  # render at 2x, downsample to 512 for antialiasing
+          px = bytearray(S * S * 4)
+          def put(x, y, c):
+              if 0 <= x < S and 0 <= y < S:
+                  i = (y * S + x) * 4
+                  px[i:i+4] = bytes(c)
+          def lerp(a, b, t):
+              return tuple(int(a[i] + (b[i] - a[i]) * t) + (255,) if i == 2 else int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+          def grad(top, bottom, y):
+              t = max(0.0, min(1.0, y / 512))
+              return tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)) + (255,)
+          # dark rounded-square background (512-space coords, scaled x2)
+          for y in range(S):
+              yy = y / 2
+              for x in range(S):
+                  xx = x / 2
+                  cx = max(96 - xx, 0, xx - 416)
+                  cy = max(96 - yy, 0, yy - 416)
+                  if cx * cx + cy * cy <= 96 * 96:
+                      put(x, y, grad((30, 41, 59), (15, 23, 42), yy))
+          def fill_poly(points, color_fn):
+              pts = [(x * 2, y * 2) for x, y in points]
+              ys = [p[1] for p in pts]
+              for y in range(max(0, min(ys)), min(S, max(ys) + 1)):
+                  nodes = []
+                  for i in range(len(pts)):
+                      x1, y1 = pts[i]; x2, y2 = pts[(i + 1) % len(pts)]
+                      if (y1 <= y < y2) or (y2 <= y < y1):
+                          nodes.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+                  nodes.sort()
+                  c = color_fn(y / 2)
+                  for i in range(0, len(nodes) - 1, 2):
+                      for x in range(max(0, int(nodes[i])), min(S, int(nodes[i+1]) + 1)):
+                          put(x, y, c)
+          flame = [(286,28),(330,92),(382,150),(424,232),(432,330),(398,422),(330,472),(256,484),(182,472),(114,422),(80,330),(88,238),(126,164),(168,220),(182,150),(214,92),(246,150),(262,92)]
+          fill_poly(flame, lambda y: grad((255,122,24), (220,38,38), y))
+          inner = [(256 + (x - 256) * 0.60, 478 + (y - 478) * 0.60) for x, y in flame]
+          fill_poly(inner, lambda y: grad((255,214,10), (255,138,0), y))
+          tee = [(140,150),(372,150),(372,232),(300,232),(300,408),(212,408),(212,232),(140,232)]
+          fill_poly([(x + 10, y + 14) for x, y in tee], lambda y: (15, 23, 42, 255))
+          fill_poly(tee, lambda y: (255, 255, 255, 255))
+          def downsample(src, sw, factor):
+              dw = sw // factor
+              out = bytearray(dw * dw * 4)
+              for y in range(dw):
+                  for x in range(dw):
+                      acc = [0, 0, 0, 0]
+                      for dy in range(factor):
+                          for dx in range(factor):
+                              i = ((y * factor + dy) * sw + x * factor + dx) * 4
+                              for k in range(4): acc[k] += src[i + k]
+                      j = (y * dw + x) * 4
+                      out[j:j+4] = bytes(v // (factor * factor) for v in acc)
+              return bytes(out), dw
+          rgba512, w512 = downsample(px, S, 2)
+          rgba256, w256 = downsample(rgba512, w512, 2)
+          def png(rgba, w):
+              raw = b''.join(b'\x00' + rgba[y*w*4:(y+1)*w*4] for y in range(w))
+              def chunk(tag, data):
+                  return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+              ihdr = struct.pack('>IIBBBBB', w, w, 8, 6, 0, 0, 0)
+              return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b'')
+          open('favicon.png', 'wb').write(png(rgba512, w512))
+          ico_png = png(rgba256, w256)
+          ico = struct.pack('<HHH', 0, 1, 1) + struct.pack('<BBBBHHII', 0, 0, 0, 0, 1, 32, len(ico_png), 22) + ico_png
+          open('favicon.ico', 'wb').write(ico)
+          links = ('<link rel="icon" href="/trending/favicon.ico" sizes="any">'
+                   '<link rel="icon" type="image/png" sizes="512x512" href="/trending/favicon.png">'
+                   '<link rel="apple-touch-icon" href="/trending/favicon.png">')
+          changed = []
+          for path in sorted(glob.glob('**/*.html', recursive=True)):
+              if os.path.basename(path).startswith('google'):
+                  continue
+              text = open(path, encoding='utf-8').read()
+              if '</head>' not in text:
+                  continue
+              text = re.sub(r'<link[^>]+rel="(?:shortcut )?icon"[^>]*>', '', text)
+              text = re.sub(r'<link[^>]+rel="apple-touch-icon"[^>]*>', '', text)
+              if 'favicon.ico' not in text:
+                  text = text.replace('</head>', links + '</head>', 1)
+              open(path, 'w', encoding='utf-8').write(text)
+              changed.append(path)
+          print('favicon links in:', changed)
+          os.remove('.github/workflows/favicon.yml')
+          PY
+      - name: Commit favicon
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Add bold T flame favicon (ico + png) to all pages"
+          git push
